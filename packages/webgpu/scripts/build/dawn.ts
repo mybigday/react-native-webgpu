@@ -1,5 +1,6 @@
 /* eslint-disable camelcase */
 
+import { existsSync } from "fs";
 import { chdir } from "process";
 
 import type { Platform } from "./dawn-configuration";
@@ -30,6 +31,9 @@ const PLATFORM_MAP: Record<string, string> = {
   arm64_iphoneos: "OS64",
   arm64_iphonesimulator: "SIMULATORARM64",
   x86_64_iphonesimulator: "SIMULATOR64",
+  arm64_appletvos: "TVOS",
+  arm64_appletvsimulator: "SIMULATORARM64_TVOS",
+  x86_64_appletvsimulator: "SIMULATOR_TVOS",
   arm64_xros: "VISIONOS",
   arm64_xrsimulator: "SIMULATOR_VISIONOS",
   x86_64_xrsimulator: "SIMULATOR64_VISIONOS",
@@ -51,8 +55,15 @@ const android = {
 
 const apple = {
   matrix: {
-    arm64: ["iphoneos", "iphonesimulator", "xros", "xrsimulator"],
-    x86_64: ["iphonesimulator"],
+    arm64: [
+      "iphoneos",
+      "iphonesimulator",
+      "appletvos",
+      "appletvsimulator",
+      "xros",
+      "xrsimulator",
+    ],
+    x86_64: ["iphonesimulator", "appletvsimulator"],
     universal: ["macosx"],
   },
   args: {
@@ -68,11 +79,28 @@ const apple = {
 // and the associated postProcess from install-dawn
 export const copyHeaders = () => {
   console.log("📗 Copy headers");
+
+  const generatedIncludeCandidates = [
+    "externals/dawn/out/android_arm64-v8a/gen/include",
+    "externals/dawn/out/apple_arm64_iphoneos/gen/include",
+    "externals/dawn/out/apple_arm64_appletvos/gen/include",
+    "externals/dawn/out/apple_arm64_appletvsimulator/gen/include",
+  ];
+  const generatedIncludePath = generatedIncludeCandidates.find(
+    (path) => existsSync(`${path}/webgpu`) && existsSync(`${path}/dawn`),
+  );
+
+  if (!generatedIncludePath) {
+    throw new Error(
+      "Could not find Dawn generated headers under externals/dawn/out/**/gen/include",
+    );
+  }
+
   [
     `rm -rf ${projectRoot}/cpp/webgpu`,
     `rm -rf ${projectRoot}/cpp/dawn`,
-    `cp -a externals/dawn/out/android_arm64-v8a/gen/include/webgpu ${projectRoot}/cpp`,
-    `cp -a externals/dawn/out/android_arm64-v8a/gen/include/dawn ${projectRoot}/cpp`,
+    `cp -a ${generatedIncludePath}/webgpu ${projectRoot}/cpp`,
+    `cp -a ${generatedIncludePath}/dawn ${projectRoot}/cpp`,
     `cp -a externals/dawn/include/webgpu/. ${projectRoot}/cpp/webgpu`,
     `cp -a externals/dawn/include/dawn/. ${projectRoot}/cpp/dawn`,
     `sed -i '' 's/#include "dawn\\/webgpu.h"/#include "webgpu\\/webgpu.h"/' ${projectRoot}/cpp/dawn/dawn_proc_table.h`,
@@ -130,14 +158,29 @@ export const copyHeaders = () => {
     );
   });
 
+  $(`mkdir -p ${projectRoot}/libs/apple/appletvsimulator`);
   libs.forEach((lib) => {
-    console.log(`📱 Building ${lib} (XCFramework) for iOS, visionOS and macOS`);
+    console.log(`📺 Building fat binary for tvOS simulator: ${lib}`);
+    $(
+      `lipo -create ` +
+        `${projectRoot}/libs/apple/x86_64_appletvsimulator/${lib}.a ` +
+        `${projectRoot}/libs/apple/arm64_appletvsimulator/${lib}.a ` +
+        `-output ${projectRoot}/libs/apple/appletvsimulator/${lib}.a`,
+    );
+  });
+
+  libs.forEach((lib) => {
+    console.log(
+      `📱 Building ${lib} (XCFramework) for iOS, tvOS, visionOS and macOS`,
+    );
 
     $(`rm -rf ${projectRoot}/libs/apple/${lib}.xcframework`);
     $(
       "xcodebuild -create-xcframework " +
         `-library ${projectRoot}/libs/apple/iphonesimulator/${lib}.a ` +
         `-library ${projectRoot}/libs/apple/arm64_iphoneos/${lib}.a ` +
+        `-library ${projectRoot}/libs/apple/appletvsimulator/${lib}.a ` +
+        `-library ${projectRoot}/libs/apple/arm64_appletvos/${lib}.a ` +
         `-library ${projectRoot}/libs/apple/arm64_xros/${lib}.a ` +
         `-library ${projectRoot}/libs/apple/arm64_xrsimulator/${lib}.a ` +
         `-library ${projectRoot}/libs/apple/universal_macosx/${lib}.a ` +
@@ -145,14 +188,20 @@ export const copyHeaders = () => {
     );
 
     // Remove intermediate libraries
-    $(
-      "rm -rf " +
-        `${projectRoot}/libs/apple/iphonesimulator` +
-        `${projectRoot}/libs/apple/arm64_iphoneos` +
-        `${projectRoot}/libs/apple/arm64_xros` +
-        `${projectRoot}/libs/apple/arm64_xrsimulator` +
-        `${projectRoot}/libs/apple/universal_macosx`,
-    );
+    const appleIntermediateDirs = [
+      `${projectRoot}/libs/apple/iphonesimulator`,
+      `${projectRoot}/libs/apple/appletvsimulator`,
+      `${projectRoot}/libs/apple/arm64_iphoneos`,
+      `${projectRoot}/libs/apple/arm64_iphonesimulator`,
+      `${projectRoot}/libs/apple/x86_64_iphonesimulator`,
+      `${projectRoot}/libs/apple/arm64_appletvos`,
+      `${projectRoot}/libs/apple/arm64_appletvsimulator`,
+      `${projectRoot}/libs/apple/x86_64_appletvsimulator`,
+      `${projectRoot}/libs/apple/arm64_xros`,
+      `${projectRoot}/libs/apple/arm64_xrsimulator`,
+      `${projectRoot}/libs/apple/universal_macosx`,
+    ];
+    $(`rm -rf ${appleIntermediateDirs.join(" ")}`);
   });
 
   copyHeaders();
